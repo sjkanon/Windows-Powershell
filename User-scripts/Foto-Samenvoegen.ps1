@@ -29,6 +29,14 @@
     - Let op: de coördinaten gaan daarvoor naar OpenStreetMap, en bij OneDrive worden foto's die alleen online staan
       gedownload om de GPS te lezen. Daarom staat het standaard uit.
 
+    Cloud only (-CloudOnly, alleen als de doelmap in OneDrive of een gesynchroniseerde SharePoint-bibliotheek staat):
+    - Na elke portie (standaard 5 GB, -BatchGB) worden de nieuwe bestanden en hun mappen op 'alleen online' gezet
+      (attrib +U -P, zoals 'Ruimte vrijmaken' in de Verkenner). OneDrive uploadt ze en haalt daarna de lokale kopie weg.
+    - Het script wacht tot alle bestanden van de portie echt alleen online staan (dus geüpload zijn) en gaat dan pas
+      verder. Zo staat er lokaal nooit veel meer dan één portie, en weet je dat alles in de cloud staat.
+    - Duurt het langer dan -WachtMinuten (standaard 120) per portie, dan gaat het toch verder; de bestanden blijven
+      gemarkeerd en OneDrive maakt ze later vrij. Mappen die op 'alleen online' staan houden dat ook voor nieuwe bestanden.
+
     Samenvoegen:
     - Staat er in de doelmap al een bestand met precies dezelfde inhoud (SHA-256), ergens in de doelmap, dan wordt
       het overgeslagen. Ook dubbele bestanden tussen de bronmappen onderling worden maar één keer overgezet.
@@ -64,6 +72,10 @@
 .EXAMPLE
     .\Foto-Samenvoegen.ps1 -Source 'D:\Restore' -Destination "$env:OneDrive\Afbeeldingen" -Uitvoeren
     Echt kopiëren en samenvoegen.
+
+.EXAMPLE
+    .\Foto-Samenvoegen.ps1 -Source 'E:\Restore' -Destination "$env:OneDrive\Afbeeldingen" -Uitvoeren -CloudOnly -BatchGB 10
+    Per 10 GB kopiëren, alleen online zetten en wachten tot OneDrive klaar is: weinig lokale schijfruimte nodig.
 #>
 [CmdletBinding()]
 param(
@@ -76,7 +88,10 @@ param(
     [switch]$Locatie,          # GPS lezen en plaatsnaam opzoeken (OpenStreetMap)
     [int]$MaxVerschil = 2,     # letters verschil waarbij een mapnaam 'lijkt op'
     [switch]$NietVragen,       # niets vragen: mappen die erop lijken en locatievoorstellen niet gebruiken
-    [string[]]$Uitsluiten = @(),  # mappen die niet gelezen worden als bron en nooit als doelmap gekozen worden
+    [string[]]$Uitsluiten = @(),
+    [switch]$CloudOnly,        # na elke portie: alleen online zetten en wachten tot OneDrive klaar is
+    [double]$BatchGB = 5,      # grootte van een portie bij -CloudOnly
+    [int]$WachtMinuten = 120,  # max. wachten per portie op OneDrive  # mappen die niet gelezen worden als bron en nooit als doelmap gekozen worden
     [string[]]$Extensies = @('.jpg', '.jpeg', '.png', '.heic', '.heif', '.gif', '.bmp', '.tif', '.tiff', '.webp',
         '.dng', '.cr2', '.cr3', '.nef', '.arw', '.orf', '.rw2', '.raf',
         '.mp4', '.mov', '.m4v', '.avi', '.3gp', '.mkv', '.mts')
@@ -132,6 +147,56 @@ foreach ($bron in $Source) {
     }
 }
 if ($Uitsluiten.Count) { Write-Host "Uitgesloten: $($Uitsluiten -join ', ')" }
+
+# ---------- cloud only (OneDrive) ----------
+if ($CloudOnly) {
+    # OneDrive zelf en gesynchroniseerde SharePoint-bibliotheken (C:\Users\<naam>\<organisatie>\<site> - Documenten)
+    $odRoots = @($env:OneDrive, $env:OneDriveCommercial, $env:OneDriveConsumer)
+    try {
+        Get-ChildItem 'HKCU:\Software\Microsoft\OneDrive\Accounts' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.PSParentPath -like '*\Tenants' -or $_.PSChildName -eq 'ScopeIdToMountPointPathCache' } |
+            ForEach-Object {
+                $k = $_
+                foreach ($n in $k.GetValueNames()) {
+                    if ($n -match '^[A-Za-z]:\\') { $odRoots += $n }                 # Tenants: de naam is het pad
+                    $v = $k.GetValue($n); if ($v -is [string] -and $v -match '^[A-Za-z]:\\') { $odRoots += $v }
+                }
+            }
+    } catch { }
+    $odRoots = @($odRoots | Where-Object { $_ } | ForEach-Object { $_.TrimEnd('\') } | Select-Object -Unique)
+    $inOd = @($odRoots | Where-Object { $Destination -eq $_ -or $Destination.StartsWith($_ + $sep, 'OrdinalIgnoreCase') }).Count
+    if (-not $inOd) { throw "-CloudOnly kan alleen als de doelmap in OneDrive of een gesynchroniseerde SharePoint-bibliotheek staat. Gevonden: $($odRoots -join '; ')" }
+    if (-not (Get-Process -Name OneDrive -ErrorAction SilentlyContinue)) {
+        Write-Host 'Let op: OneDrive draait niet. Start OneDrive, anders wordt er niets geüpload en wacht het script tot de tijd om is.' -ForegroundColor Yellow
+    }
+}
+$portie = New-Object 'System.Collections.Generic.List[string]'
+$portieBytes = [long]0
+$cloudTeller = @{ vrij = 0; wachtend = 0 }
+
+function Test-AlleenOnline([string]$Pad) {
+    # RecallOnDataAccess (0x400000) of Offline (0x1000): de inhoud staat alleen nog in de cloud
+    $a = [int](Get-Item -LiteralPath $Pad -Force).Attributes
+    return [bool]($a -band 0x401000)
+}
+function Invoke-CloudOnly {
+    if (-not $portie.Count) { return }
+    $mappen = @($portie | ForEach-Object { Split-Path $_ -Parent } | Select-Object -Unique)
+    foreach ($m in $mappen) { & attrib.exe +U -P "$m" | Out-Null }
+    foreach ($p in $portie) { & attrib.exe +U -P "$p" | Out-Null }
+    $eind = (Get-Date).AddMinutes($WachtMinuten); $open = @($portie)
+    while ($open.Count -and (Get-Date) -lt $eind) {
+        $open = @($open | Where-Object { (Test-Path -LiteralPath $_) -and -not (Test-AlleenOnline $_) })
+        $klaar = $portie.Count - $open.Count
+        Write-Progress -Id 2 -Activity 'Wachten op OneDrive (uploaden en lokaal vrijmaken)' -Status "$klaar van $($portie.Count) alleen online" `
+            -PercentComplete ([int](100 * $klaar / $portie.Count))
+        if ($open.Count) { Start-Sleep -Seconds 20 }
+    }
+    Write-Progress -Id 2 -Activity 'Wachten op OneDrive' -Completed
+    $cloudTeller.vrij += $portie.Count - $open.Count; $cloudTeller.wachtend += $open.Count
+    if ($open.Count) { Write-Host "OneDrive is na $WachtMinuten min nog bezig met $($open.Count) bestand(en); ze blijven gemarkeerd en worden later vrijgemaakt." -ForegroundColor Yellow }
+    $portie.Clear(); $script:portieBytes = 0
+}
 
 # ---------- bestanden in de doelmap: op grootte, hash pas als het nodig is ----------
 $opGrootte = @{}   # [long] -> List[pad]
@@ -414,6 +479,10 @@ foreach ($b in $bestanden) {
             if ($Uitvoeren) {
                 if (-not (Test-Path -LiteralPath $map)) { New-Item -ItemType Directory -Path $map -Force | Out-Null }
                 if ($Verplaatsen) { Move-Item -LiteralPath $f.FullName -Destination $doel } else { Copy-Item -LiteralPath $f.FullName -Destination $doel }
+                if ($CloudOnly) {
+                    $portie.Add($doel); $portieBytes += $f.Length
+                    if ($portieBytes -ge $BatchGB * 1GB) { Invoke-CloudOnly }
+                }
             }
             $actie = $(if ($Verplaatsen) { 'verplaatsen: ' } else { 'kopiëren: ' }) + $actie
             $bronVan[$doel] = $f.FullName
@@ -428,6 +497,7 @@ foreach ($b in $bestanden) {
         })
 }
 Write-Progress -Activity "Foto's samenvoegen" -Completed
+if ($Uitvoeren -and $CloudOnly) { Invoke-CloudOnly }
 
 # ---------- verslag ----------
 $stempel = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -442,6 +512,8 @@ Write-Host "Hernoemd:             $($teller.hernoemd)"
 Write-Host "Al aanwezig (dubbel): $($teller.dubbel)"
 Write-Host "Fouten:               $($teller.fout)"
 if ($Locatie) { Write-Host "Met plaats:           $(@($verslag | Where-Object { $_.Plaats }).Count)" }
+if ($CloudOnly -and $Uitvoeren) { Write-Host "Alleen online:        $($cloudTeller.vrij) (nog bezig in OneDrive: $($cloudTeller.wachtend))" }
+elseif ($CloudOnly) { Write-Host "Cloud only:           bij -Uitvoeren per $BatchGB GB alleen online zetten en wachten op OneDrive" }
 $vragen = @($verslag | ForEach-Object { [regex]::Matches($_.Map, '(?:VRAAG|VOORSTEL) bij -Uitvoeren: ([^;)]+)') } |
     ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
 if ($vragen.Count) {
