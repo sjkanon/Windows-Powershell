@@ -2,6 +2,14 @@ Windows-Powershell — projectlog
 =================================
 Nieuwste bovenaan. Per wijziging: datum, onderwerp, wat/waarom, bestanden, commit.
 
+2026-10-18 — Foto-Samenvoegen.ps1 (nieuw)
+  - Foto's en video's uit een of meer bronmappen (restore, camera) samenvoegen in een doelmap (OneDrive):
+    albummappen naar de map met dezelfde naam in de doel (hoe diep ook), bij een naam die erop lijkt (Dublin/Dubin)
+    eerst vragen; anders dezelfde structuur als de bron. Dubbele bestanden (SHA-256) overgeslagen, nooit overschrijven.
+  - -Locatie: GPS uit de foto, plaatsnaam via OpenStreetMap; losse foto's naar de map van die plaats na een ja.
+  - -Uitsluiten, doelmap nooit als bron, proefdraai standaard, CSV-verslag. Getest met pwsh op testbestanden.
+  - Bestanden: User-scripts/Foto-Samenvoegen.ps1
+
 2026-10-09 — project.log aangemaakt
   - Vanaf nu wordt elke wijziging hier gelogd en direct gecommit en gepusht.
   - Uitgangspunt: 8d8ad4e 2026-09-09 Update repository cloning in setup script
