@@ -45,6 +45,16 @@
       wijzigingsdatum' als dubbel, zonder te downloaden. -Vergelijken Inhoud: altijd op inhoud (SHA-256), downloadt wel.
     - -Locatie leest de GPS alleen van foto's zonder albummap (dat downloadt die foto's).
 
+    Klaarzetten (-Klaarzetten <map>), bijv. Restore\Move met Camera als doel:
+    - Er wordt vergeleken met de doelmap (Camera), maar er komt niets in. De nieuwe foto's worden verplaatst naar de
+      klaarzetmap, in precies de mappen waar ze in de doel horen (Move\Reizen\Dublin\foto.jpg = Camera\Reizen\Dublin).
+      Namen zijn al uniek gemaakt tegen de doel, dus er botst niets.
+    - Dubbele foto's (staan al in de doel) gaan naar '<klaarzetmap> (dubbel)', niet naar de prullenbak.
+    - Klaarzetten is altijd verplaatsen. Ligt de klaarzetmap in dezelfde gesynchroniseerde bibliotheek, dan wordt er
+      niets gedownload. De klaarzetmap en de dubbelmap worden nooit als bron gelezen.
+    - Daarna: controleer de klaarzetmap en sleep de inhoud ervan naar de doelmap (de mappen worden samengevoegd), of:
+      .\Foto-Samenvoegen.ps1 -Source <klaarzetmap> -Destination <doel> -Indeling Behouden -Verplaatsen -Uitvoeren
+
     Samenvoegen:
     - Staat er in de doelmap al een bestand met precies dezelfde inhoud (SHA-256), ergens in de doelmap, dan wordt
       het overgeslagen. Ook dubbele bestanden tussen de bronmappen onderling worden maar één keer overgezet.
@@ -65,6 +75,10 @@
     De doelmap, bijv. "$env:OneDrive\Afbeeldingen". Weglaten: kiezen in een venster. Ligt de doelmap in een bronmap,
     dan wordt hij als bron altijd overgeslagen (wat er al staat, blijft staan).
 
+.PARAMETER Klaarzetten
+    Map (bijv. in de restore-map) waarin de nieuwe foto's klaargezet worden in de mapstructuur van de doel, in plaats
+    van ze meteen in de doel te zetten. Zie Klaarzetten hierboven.
+
 .PARAMETER Uitsluiten
     Mappen (in de bron of de doel) die het script overslaat: niet lezen als bron, en nooit kiezen als doelmap.
     Bijv. -Uitsluiten "$env:OneDrive\Afbeeldingen\Schermafbeeldingen", 'D:\Restore\Prullenbak'.
@@ -82,6 +96,11 @@
     Echt kopiëren en samenvoegen.
 
 .EXAMPLE
+    $bib = "$env:USERPROFILE\Organisatie\Site - Documenten"
+    .\Foto-Samenvoegen.ps1 -Source "$bib\Restore" -Destination "$bib\Camera" -Klaarzetten "$bib\Restore\Move" -Locatie
+    Proefdraai: wat uit Restore nog niet in Camera staat, komt in Restore\Move in de mappen van Camera. Met -Uitvoeren echt.
+
+.EXAMPLE
     .\Foto-Samenvoegen.ps1 -Source 'E:\Restore' -Destination "$env:OneDrive\Afbeeldingen" -Uitvoeren -CloudOnly -BatchGB 10
     Per 10 GB kopiëren, alleen online zetten en wachten tot OneDrive klaar is: weinig lokale schijfruimte nodig.
 #>
@@ -96,12 +115,13 @@ param(
     [switch]$Locatie,          # GPS lezen en plaatsnaam opzoeken (OpenStreetMap)
     [int]$MaxVerschil = 2,     # letters verschil waarbij een mapnaam 'lijkt op'
     [switch]$NietVragen,       # niets vragen: mappen die erop lijken en locatievoorstellen niet gebruiken
+    [string]$Klaarzetten,      # nieuwe foto's hier klaarzetten in de mappen van de doel, niet in de doel zelf
     [string[]]$Uitsluiten = @(),
     [ValidateSet('Auto', 'Inhoud')]
     [string]$Vergelijken = 'Auto',  # Auto: bestanden die alleen online staan op grootte + datum (geen download)
     [switch]$CloudOnly,        # na elke portie: alleen online zetten en wachten tot OneDrive klaar is
     [double]$BatchGB = 5,      # grootte van een portie bij -CloudOnly
-    [int]$WachtMinuten = 120,  # max. wachten per portie op OneDrive  # mappen die niet gelezen worden als bron en nooit als doelmap gekozen worden
+    [int]$WachtMinuten = 120,  # max. wachten per portie op OneDrive
     [string[]]$Extensies = @('.jpg', '.jpeg', '.png', '.heic', '.heif', '.gif', '.bmp', '.tif', '.tiff', '.webp',
         '.dng', '.cr2', '.cr3', '.nef', '.arw', '.orf', '.rw2', '.raf',
         '.mp4', '.mov', '.m4v', '.avi', '.3gp', '.mkv', '.mts')
@@ -146,6 +166,19 @@ if (-not (Test-Path -LiteralPath $Destination)) {
 }
 # uitgesloten mappen: de doelmap zelf (als bron) en wat met -Uitsluiten is opgegeven
 $Uitsluiten = @($Uitsluiten | Where-Object { $_ } | ForEach-Object { [IO.Path]::GetFullPath($_).TrimEnd('\', '/') })
+$Dubbelmap = $null
+if ($Klaarzetten) {
+    $Klaarzetten = [IO.Path]::GetFullPath($Klaarzetten).TrimEnd('\', '/')
+    $Dubbelmap = "$Klaarzetten (dubbel)"
+    if ($Klaarzetten -eq $Destination -or $Klaarzetten.StartsWith($Destination + $sep, 'OrdinalIgnoreCase') -or
+        $Destination.StartsWith($Klaarzetten + $sep, 'OrdinalIgnoreCase')) { throw 'De klaarzetmap mag niet in de doelmap liggen (of andersom).' }
+    $Verplaatsen = [switch]$true
+    $Uitsluiten += $Klaarzetten, $Dubbelmap
+    Write-Host "Klaarzetten in: $Klaarzetten (dubbel: $Dubbelmap); vergelijken met: $Destination"
+}
+function Get-Klaarpad([string]$Pad) {   # doelpad -> waar het nu echt komt (de klaarzetmap of de doel zelf)
+    if ($Klaarzetten) { return $Klaarzetten + $Pad.Substring($Destination.Length) } else { return $Pad }
+}
 function Test-Uitgesloten([string]$Pad) {
     foreach ($u in $Uitsluiten) { if ($Pad -eq $u -or $Pad.StartsWith($u + $sep, 'OrdinalIgnoreCase')) { return $true } }
     return $false
@@ -448,6 +481,15 @@ if (Test-Path -LiteralPath $Destination) {
     }
 }
 
+if ($Klaarzetten -and (Test-Path -LiteralPath $Klaarzetten)) {
+    # al klaargezet bij een vorige keer: telt mee alsof het al in de doel staat
+    Get-ChildItem -LiteralPath $Klaarzetten -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        $v = $Destination + $_.FullName.Substring($Klaarzetten.Length)
+        if ($_.PSIsContainer) { Add-MapIndex $_.Name $v }
+        elseif ($Extensies -contains $_.Extension.ToLower()) { $bronVan[$v] = $_.FullName; Add-BestandIndex $v $_.Length $null }
+    }
+}
+
 # ---------- bronbestanden ----------
 $bestanden = foreach ($bron in $Source) {
     Get-ChildItem -LiteralPath $bron -Recurse -File -Force -ErrorAction SilentlyContinue |
@@ -488,34 +530,46 @@ foreach ($b in $bestanden) {
         }
         if ($dubbelVan) {
             $actie = "overgeslagen (staat er al; $hoe)"; $doel = $dubbelVan; $teller.dubbel++
-            if ($Uitvoeren -and $Verplaatsen) {
+            if ($Dubbelmap) {
+                $dd = Join-Path (Join-Path $Dubbelmap (Split-Path $b.Bron -Leaf)) $f.FullName.Substring($b.Bron.Length).TrimStart('\', '/')
+                $actie = "dubbel: naar $Dubbelmap"
+                if ($Uitvoeren) {
+                    $n = 0; $basis = $dd
+                    while (Test-Path -LiteralPath $dd) { $n++; $dd = Join-Path (Split-Path $basis -Parent) ('{0} ({1}){2}' -f $f.BaseName, $n, $f.Extension) }
+                    New-Item -ItemType Directory -Path (Split-Path $dd -Parent) -Force | Out-Null
+                    Move-Item -LiteralPath $f.FullName -Destination $dd
+                }
+            } elseif ($Uitvoeren -and $Verplaatsen) {
                 [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($f.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin')
                 $actie = 'dubbel: bron naar de prullenbak'
             }
         } else {
             $doel = Join-Path $map $f.Name; $n = 0
-            while ($bezet.Contains($doel) -or (Test-Path -LiteralPath $doel)) {
+            while ($bezet.Contains($doel) -or (Test-Path -LiteralPath $doel) -or ($Klaarzetten -and (Test-Path -LiteralPath (Get-Klaarpad $doel)))) {
                 $n++; $doel = Join-Path $map ('{0} ({1}){2}' -f $f.BaseName, $n, $f.Extension)
             }
             if ($n -gt 0) { $actie = 'hernoemd (andere foto met dezelfde naam)'; $teller.hernoemd++ } else { $actie = 'nieuw'; $teller.nieuw++ }
             if (-not $Verplaatsen -and (Test-AlleenOnline $f.FullName)) { $teller.download++ }
+            $echt = Get-Klaarpad $doel
             if ($Uitvoeren) {
-                if (-not (Test-Path -LiteralPath $map)) { New-Item -ItemType Directory -Path $map -Force | Out-Null }
-                if ($Verplaatsen) { Move-Item -LiteralPath $f.FullName -Destination $doel } else { Copy-Item -LiteralPath $f.FullName -Destination $doel }
+                $echtMap = Split-Path $echt -Parent
+                if (-not (Test-Path -LiteralPath $echtMap)) { New-Item -ItemType Directory -Path $echtMap -Force | Out-Null }
+                if ($Verplaatsen) { Move-Item -LiteralPath $f.FullName -Destination $echt } else { Copy-Item -LiteralPath $f.FullName -Destination $echt }
                 if ($CloudOnly) {
-                    $portie.Add($doel); $portieBytes += $f.Length
+                    $portie.Add($echt); $portieBytes += $f.Length
                     if ($portieBytes -ge $BatchGB * 1GB) { Invoke-CloudOnly }
                 }
             }
-            $actie = $(if ($Verplaatsen) { 'verplaatsen: ' } else { 'kopiëren: ' }) + $actie
-            $bronVan[$doel] = $f.FullName
+            $actie = $(if ($Klaarzetten) { 'klaarzetten: ' } elseif ($Verplaatsen) { 'verplaatsen: ' } else { 'kopiëren: ' }) + $actie
+            $bronVan[$doel] = $(if ($Uitvoeren) { $echt } else { $f.FullName })
             Add-BestandIndex $doel $f.Length $bronHash
         }
     } catch {
-        $actie = "FOUT: $($_.Exception.Message)"; $doel = ''; $teller.fout++
+        $actie = "FOUT: $($_.Exception.Message)"; $doel = ''; $dubbelVan = $null; $teller.fout++
     }
     $verslag.Add([pscustomobject]@{
-            Bron = $f.FullName; Doel = $doel; Actie = $actie; Map = $mapUitleg
+            Bron = $f.FullName; Doel = $(if ($Klaarzetten -and $doel -and -not $dubbelVan) { Get-Klaarpad $doel } else { $doel })
+            Straks = $(if ($Klaarzetten -and -not $dubbelVan) { $doel } else { '' }); Actie = $actie; Map = $mapUitleg
             Plaats = $plaats; Land = $land; GPS = $coord
         })
 }
@@ -525,7 +579,7 @@ if ($Uitvoeren -and $CloudOnly) { Invoke-CloudOnly }
 # ---------- verslag ----------
 $stempel = Get-Date -Format 'yyyyMMdd-HHmmss'
 $bureaublad = [Environment]::GetFolderPath('Desktop'); if (-not $bureaublad) { $bureaublad = $HOME }
-$csvMap = $(if ($Uitvoeren -and (Test-Path -LiteralPath $Destination)) { $Destination } else { $bureaublad })
+$csvMap = $(if ($Uitvoeren -and -not $Klaarzetten -and (Test-Path -LiteralPath $Destination)) { $Destination } else { $bureaublad })
 $csv = Join-Path $csvMap ("foto-samenvoegen-$stempel" + $(if ($Uitvoeren) { '' } else { '-proefdraai' }) + '.csv')
 $verslag | Export-Csv -LiteralPath $csv -NoTypeInformation -Delimiter ';' -Encoding UTF8
 
@@ -547,4 +601,8 @@ if ($vragen.Count) {
     $vragen | ForEach-Object { Write-Host "  $_" }
 }
 Write-Host "Verslag:              $csv"
+if ($Klaarzetten -and $Uitvoeren) {
+    Write-Host "`nKlaargezet in $Klaarzetten. Controleer het en sleep de inhoud naar $Destination, of:" -ForegroundColor Green
+    Write-Host "  .\Foto-Samenvoegen.ps1 -Source '$Klaarzetten' -Destination '$Destination' -Indeling Behouden -Verplaatsen -Uitvoeren"
+}
 if (-not $Uitvoeren) { Write-Host "`nDit was een proefdraai. Klopt het? Draai opnieuw met -Uitvoeren (eventueel met -Verplaatsen)." -ForegroundColor Yellow }

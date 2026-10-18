@@ -2,6 +2,12 @@ Windows-Powershell — projectlog
 =================================
 Nieuwste bovenaan. Per wijziging: datum, onderwerp, wat/waarom, bestanden, commit.
 
+2026-10-18 — Foto-Samenvoegen.ps1: -Klaarzetten
+  - Vergelijken met de doel (bijv. Camera), maar de nieuwe foto's verplaatsen naar een klaarzetmap (bijv. Restore\Move)
+    in de mapstructuur van de doel; dubbele naar '<klaarzetmap> (dubbel)'. Daarna slepen of het script met
+    -Indeling Behouden -Verplaatsen om de klaarzetmap in de doel te zetten. Verslag dan op het bureaublad.
+  - Bestanden: User-scripts/Foto-Samenvoegen.ps1, project.log
+
 2026-10-18 — Foto-Samenvoegen.ps1 (nieuw)
   - Foto's en video's uit een of meer bronmappen (restore, camera) samenvoegen in een doelmap (OneDrive):
     albummappen naar de map met dezelfde naam in de doel (hoe diep ook), bij een naam die erop lijkt (Dublin/Dubin)
