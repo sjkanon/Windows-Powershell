@@ -20,9 +20,9 @@
     Indeling 'Behouden': altijd dezelfde mapstructuur als in de bron, zonder te zoeken naar gelijke mappen.
 
     Locatie (-Locatie):
-    - Leest de GPS-gegevens uit de foto (JPEG/TIFF zelf, HEIC en video's via Windows) en zoekt de plaatsnaam op bij
-      OpenStreetMap (Nominatim, max. 1 opzoeking per seconde, per ~1 km één keer). De plaats staat in het verslag,
-      zodat je kunt nakijken of foto en map kloppen.
+    - Leest bij foto's zonder albummap de GPS-gegevens (JPEG/TIFF zelf, HEIC en video's via Windows) en zoekt de
+      plaatsnaam op bij OpenStreetMap (Nominatim, max. 1 opzoeking per seconde, per ~1 km één keer). De plaats staat
+      in het verslag.
     - Foto's zonder albummap (direct in de bron, of in DCIM, 2023, ...) met een plaats waarvoor al een map in de doel
       staat (bijv. Dublin): het script stelt die map voor en zet ze er pas in na jouw ja (één vraag per plaats bij
       -Uitvoeren; in de proefdraai als VOORSTEL in het verslag).
@@ -36,6 +36,14 @@
       verder. Zo staat er lokaal nooit veel meer dan één portie, en weet je dat alles in de cloud staat.
     - Duurt het langer dan -WachtMinuten (standaard 120) per portie, dan gaat het toch verder; de bestanden blijven
       gemarkeerd en OneDrive maakt ze later vrij. Mappen die op 'alleen online' staan houden dat ook voor nieuwe bestanden.
+
+    SharePoint / OneDrive met bestanden die alleen online staan:
+    - Synchroniseer één map waar bron en doel allebei in staan (bijv. de hele bibliotheek), niet twee mappen apart.
+      Dan is -Verplaatsen in OneDrive/SharePoint gewoon een verplaatsing: niets wordt gedownload of opnieuw geüpload.
+    - Kopiëren (zonder -Verplaatsen) downloadt elk bestand dat alleen online staat en uploadt het opnieuw.
+    - -Vergelijken Auto (standaard): staat een van de twee bestanden alleen online, dan telt 'zelfde grootte en zelfde
+      wijzigingsdatum' als dubbel, zonder te downloaden. -Vergelijken Inhoud: altijd op inhoud (SHA-256), downloadt wel.
+    - -Locatie leest de GPS alleen van foto's zonder albummap (dat downloadt die foto's).
 
     Samenvoegen:
     - Staat er in de doelmap al een bestand met precies dezelfde inhoud (SHA-256), ergens in de doelmap, dan wordt
@@ -89,6 +97,8 @@ param(
     [int]$MaxVerschil = 2,     # letters verschil waarbij een mapnaam 'lijkt op'
     [switch]$NietVragen,       # niets vragen: mappen die erop lijken en locatievoorstellen niet gebruiken
     [string[]]$Uitsluiten = @(),
+    [ValidateSet('Auto', 'Inhoud')]
+    [string]$Vergelijken = 'Auto',  # Auto: bestanden die alleen online staan op grootte + datum (geen download)
     [switch]$CloudOnly,        # na elke portie: alleen online zetten en wachten tot OneDrive klaar is
     [double]$BatchGB = 5,      # grootte van een portie bij -CloudOnly
     [int]$WachtMinuten = 120,  # max. wachten per portie op OneDrive  # mappen die niet gelezen worden als bron en nooit als doelmap gekozen worden
@@ -174,11 +184,6 @@ $portie = New-Object 'System.Collections.Generic.List[string]'
 $portieBytes = [long]0
 $cloudTeller = @{ vrij = 0; wachtend = 0 }
 
-function Test-AlleenOnline([string]$Pad) {
-    # RecallOnDataAccess (0x400000) of Offline (0x1000): de inhoud staat alleen nog in de cloud
-    $a = [int](Get-Item -LiteralPath $Pad -Force).Attributes
-    return [bool]($a -band 0x401000)
-}
 function Invoke-CloudOnly {
     if (-not $portie.Count) { return }
     $mappen = @($portie | ForEach-Object { Split-Path $_ -Parent } | Select-Object -Unique)
@@ -201,13 +206,27 @@ function Invoke-CloudOnly {
 # ---------- bestanden in de doelmap: op grootte, hash pas als het nodig is ----------
 $opGrootte = @{}   # [long] -> List[pad]
 $hashes = @{}      # pad -> sha256
+$bronVan = @{}     # doelpad -> bronpad (proefdraai: het doel bestaat dan nog niet)
 $bezet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 
-$bronVan = @{}     # doelpad -> bronpad (proefdraai: het doel bestaat dan nog niet)
+function Get-Echt([string]$Pad) {   # het bestand dat er echt staat (in de proefdraai: de bron)
+    if ($bronVan.ContainsKey($Pad) -and -not (Test-Path -LiteralPath $Pad)) { return $bronVan[$Pad] } else { return $Pad }
+}
+function Test-AlleenOnline([string]$Pad) {
+    # RecallOnDataAccess (0x400000) of Offline (0x1000): de inhoud staat alleen in de cloud, lezen = downloaden
+    try { return [bool]([int](Get-Item -LiteralPath (Get-Echt $Pad) -Force).Attributes -band 0x401000) } catch { return $false }
+}
+function Test-Dubbel([IO.FileInfo]$Bron, [string]$Doel) {
+    # @(dubbel?, hoe) — bij 'Auto' en een bestand dat alleen online staat: grootte (al gelijk) + wijzigingsdatum
+    if ($Vergelijken -eq 'Auto' -and ((Test-AlleenOnline $Bron.FullName) -or (Test-AlleenOnline $Doel))) {
+        $d = Get-Item -LiteralPath (Get-Echt $Doel) -Force
+        return @(([math]::Abs(($d.LastWriteTimeUtc - $Bron.LastWriteTimeUtc).TotalSeconds) -le 2), 'grootte + datum, online')
+    }
+    return @(((Get-Hash $Bron.FullName) -eq (Get-Hash $Doel)), 'inhoud')
+}
 function Get-Hash([string]$Pad) {
     if (-not $hashes.ContainsKey($Pad)) {
-        $lees = if ($bronVan.ContainsKey($Pad) -and -not (Test-Path -LiteralPath $Pad)) { $bronVan[$Pad] } else { $Pad }
-        $hashes[$Pad] = (Get-FileHash -LiteralPath $lees -Algorithm SHA256).Hash
+        $hashes[$Pad] = (Get-FileHash -LiteralPath (Get-Echt $Pad) -Algorithm SHA256).Hash
     }
     return $hashes[$Pad]
 }
@@ -439,7 +458,7 @@ $totaal = @($bestanden).Count
 Write-Host "$totaal foto's/video's gevonden in $($Source.Count) bronmap(pen). $(if ($Uitvoeren) { 'UITVOEREN' } else { 'PROEFDRAAI: er verandert niets' })$(if ($Locatie) { ', met locatie' })."
 
 $verslag = New-Object 'System.Collections.Generic.List[object]'
-$teller = @{ nieuw = 0; hernoemd = 0; dubbel = 0; fout = 0 }
+$teller = @{ nieuw = 0; hernoemd = 0; dubbel = 0; fout = 0; download = 0 }
 $i = 0
 if ($Verplaatsen) { Add-Type -AssemblyName Microsoft.VisualBasic }
 
@@ -448,10 +467,10 @@ foreach ($b in $bestanden) {
     Write-Progress -Activity "Foto's samenvoegen" -Status "$i van $totaal : $($f.Name)" -PercentComplete ([int](100 * $i / [math]::Max($totaal, 1)))
     try {
         $map, $mapUitleg, $album = Get-Doelmap $b.Bron $f
-        if ($Locatie) {
+        if ($Locatie -and -not $album) {
+            # foto zonder albummap: plaats uit de GPS; bestaat daar al een map voor, dan eerst vragen
             $plaats, $land, $coord = Get-Plaats $f
-            # foto zonder albummap, maar met een plaats waarvoor al een map bestaat: eerst vragen
-            if (-not $album -and $plaats) {
+            if ($plaats) {
                 $lm = Find-Naam $plaats "Foto's zonder albummap uit $plaats ($land): map" $f.FullName 'plaats'
                 if ($lm[0]) { $map = $lm[0]; $mapUitleg = $lm[1] }
                 elseif ($lm[1]) { $mapUitleg = "$mapUitleg; $($lm[1] -replace '^VRAAG', 'VOORSTEL')" }
@@ -459,13 +478,16 @@ foreach ($b in $bestanden) {
         }
 
         # staat dezelfde inhoud al ergens in de doelmap?
-        $dubbelVan = $null; $bronHash = $null
+        $dubbelVan = $null; $bronHash = $null; $hoe = ''
         if ($opGrootte.ContainsKey($f.Length)) {
-            $bronHash = Get-Hash $f.FullName
-            foreach ($p in $opGrootte[$f.Length]) { if ((Get-Hash $p) -eq $bronHash) { $dubbelVan = $p; break } }
+            foreach ($p in $opGrootte[$f.Length]) {
+                $t = Test-Dubbel $f $p
+                if ($t[0]) { $dubbelVan = $p; $hoe = $t[1]; break }
+            }
+            if ($hashes.ContainsKey($f.FullName)) { $bronHash = $hashes[$f.FullName] }
         }
         if ($dubbelVan) {
-            $actie = 'overgeslagen (staat er al)'; $doel = $dubbelVan; $teller.dubbel++
+            $actie = "overgeslagen (staat er al; $hoe)"; $doel = $dubbelVan; $teller.dubbel++
             if ($Uitvoeren -and $Verplaatsen) {
                 [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($f.FullName, 'OnlyErrorDialogs', 'SendToRecycleBin')
                 $actie = 'dubbel: bron naar de prullenbak'
@@ -476,6 +498,7 @@ foreach ($b in $bestanden) {
                 $n++; $doel = Join-Path $map ('{0} ({1}){2}' -f $f.BaseName, $n, $f.Extension)
             }
             if ($n -gt 0) { $actie = 'hernoemd (andere foto met dezelfde naam)'; $teller.hernoemd++ } else { $actie = 'nieuw'; $teller.nieuw++ }
+            if (-not $Verplaatsen -and (Test-AlleenOnline $f.FullName)) { $teller.download++ }
             if ($Uitvoeren) {
                 if (-not (Test-Path -LiteralPath $map)) { New-Item -ItemType Directory -Path $map -Force | Out-Null }
                 if ($Verplaatsen) { Move-Item -LiteralPath $f.FullName -Destination $doel } else { Copy-Item -LiteralPath $f.FullName -Destination $doel }
@@ -511,6 +534,9 @@ Write-Host "Nieuw:                $($teller.nieuw)"
 Write-Host "Hernoemd:             $($teller.hernoemd)"
 Write-Host "Al aanwezig (dubbel): $($teller.dubbel)"
 Write-Host "Fouten:               $($teller.fout)"
+if ($teller.download) {
+    Write-Host "Let op: $($teller.download) bestand(en) staan alleen online en worden bij kopiëren gedownload en opnieuw geüpload. Met -Verplaatsen (zelfde gesynchroniseerde bibliotheek) niet." -ForegroundColor Yellow
+}
 if ($Locatie) { Write-Host "Met plaats:           $(@($verslag | Where-Object { $_.Plaats }).Count)" }
 if ($CloudOnly -and $Uitvoeren) { Write-Host "Alleen online:        $($cloudTeller.vrij) (nog bezig in OneDrive: $($cloudTeller.wachtend))" }
 elseif ($CloudOnly) { Write-Host "Cloud only:           bij -Uitvoeren per $BatchGB GB alleen online zetten en wachten op OneDrive" }
