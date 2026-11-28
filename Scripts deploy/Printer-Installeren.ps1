@@ -128,7 +128,10 @@ function Schrijf([string]$Tekst, [string]$Kleur = 'Gray') { Write-Host $Tekst -F
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
     $ps64 = Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
     $q = { param($v) "'" + ("$v" -replace "['\u2018\u2019\u201A\u201B]", '$0$0') + "'" }   # ook gekrulde quotes
+    # SNMP-community niet op de opdrachtregel (komt anders in de transcriptkop): via omgevingsvariabele.
+    if ($PSBoundParameters.ContainsKey('SnmpCommunity')) { $env:PRINTER_INSTALLEREN_SNMP = $SnmpCommunity }
     $doorgeven = foreach ($k in $PSBoundParameters.Keys) {
+        if ($k -eq 'SnmpCommunity') { continue }
         $v = $PSBoundParameters[$k]
         if ($v -is [System.Management.Automation.SwitchParameter]) { if ($v.IsPresent) { "-$k" } }
         elseif ($v -is [array]) { "-$k " + (($v | ForEach-Object { & $q $_ }) -join ',') }
@@ -137,6 +140,10 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
     $cmd = "& $(& $q $PSCommandPath) $($doorgeven -join ' '); if (`$LASTEXITCODE -is [int]) { exit `$LASTEXITCODE } else { exit 1 }"
     & $ps64 -NoProfile -ExecutionPolicy Bypass -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd)))
     exit $LASTEXITCODE
+}
+if ($env:PRINTER_INSTALLEREN_SNMP) {
+    if (-not $PSBoundParameters.ContainsKey('SnmpCommunity')) { $SnmpCommunity = $env:PRINTER_INSTALLEREN_SNMP }
+    Remove-Item Env:PRINTER_INSTALLEREN_SNMP
 }
 
 # --- Logboek (als SYSTEM standaard in de Intune-logmap) ---
