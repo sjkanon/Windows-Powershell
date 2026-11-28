@@ -2,6 +2,10 @@ Windows-Powershell — projectlog
 =================================
 Nieuwste bovenaan. Per wijziging: datum, onderwerp, wat/waarom, bestanden, commit.
 
+2026-11-28 — Printer-Installeren.ps1: standaard kleur + enkelzijdig
+  - Afdrukinstelling altijd gezet: kleur, enkelzijdig; -ZwartWit en -Dubbelzijdig om af te wijken (was -KleurDubbelzijdig).
+  - Bestanden: Scripts deploy/Printer-Installeren.ps1, project.log
+
 2026-11-28 — Printer-Installeren.ps1 (nieuw)
   - Netwerkprinter installeren (TCP/IP RAW 9100) met driver. -Download haalt standaard de HP-modeldriver
     "HP Color LaserJet Pro MFP M477 PCL-6" (V4) uit de Microsoft Update Catalog, of met -Driver UPD de HP

@@ -14,7 +14,8 @@
       (na afloop weg). De .cat-bestanden moeten geldig ondertekend zijn door HP of Microsoft; alleen
       printer-INF's (Class=Printer) gaan met pnputil in de driverstore, bij een bekende download alleen het
       verwachte INF-bestand.
-    - Voegt de printer toe, zet optioneel kleur/dubbelzijdig, standaardprinter en testpagina.
+    - Voegt de printer toe en zet de standaard op kleur, enkelzijdig (aan te passen met -ZwartWit en
+      -Dubbelzijdig); optioneel standaardprinter en testpagina.
     Draaien als administrator. Een bestaande printer met dezelfde naam wordt alleen aangepast met -Force.
 
 .PARAMETER IP
@@ -47,8 +48,11 @@
 .PARAMETER SnmpCommunity
     SNMP-community voor statusmeldingen van de poort (standaard 'public').
 
-.PARAMETER KleurDubbelzijdig
-    Standaard kleur en dubbelzijdig (lange zijde) instellen. Alleen voor printers met duplex-eenheid.
+.PARAMETER ZwartWit
+    Standaard zwart-wit afdrukken in plaats van kleur.
+
+.PARAMETER Dubbelzijdig
+    Standaard dubbelzijdig (lange zijde) in plaats van enkelzijdig. Alleen voor printers met duplex-eenheid.
 
 .PARAMETER Standaard
     Printer als standaardprinter instellen. Geldt per gebruiker: werkt alleen als de ingelogde gebruiker
@@ -61,7 +65,7 @@
     Een bestaande printer met dezelfde naam omzetten naar deze poort en driver.
 
 .EXAMPLE
-    .\Printer-Installeren.ps1 -IP <printer-ip> -Download -KleurDubbelzijdig -Testpagina
+    .\Printer-Installeren.ps1 -IP <printer-ip> -Download -Testpagina
 
 .EXAMPLE
     .\Printer-Installeren.ps1 -IP <printer-ip> -Naam "HP kantoor" -DriverPath C:\Temp\HP-UPD -Standaard
@@ -91,7 +95,8 @@ param(
     ),
 
     [string]$SnmpCommunity = 'public',
-    [switch]$KleurDubbelzijdig,
+    [switch]$ZwartWit,
+    [switch]$Dubbelzijdig,
     [switch]$Standaard,
     [switch]$Testpagina,
     [switch]$Force
@@ -307,11 +312,13 @@ if (Zoek-Printer $Naam) {
     Schrijf "Printer '$Naam' toegevoegd." 'Green'
 }
 
-if ($KleurDubbelzijdig) {
-    try { Set-PrintConfiguration -PrinterName $Naam -Color $true -DuplexingMode TwoSidedLongEdge -ErrorAction Stop
-          Schrijf 'Standaard kleur en dubbelzijdig ingesteld.' 'Green' }
-    catch { Schrijf "Kleur/dubbelzijdig niet ingesteld: $($_.Exception.Message)" 'Yellow' }
-}
+# Standaard afdrukinstellingen: kleur + enkelzijdig, tenzij anders gevraagd.
+$kleur  = -not $ZwartWit
+$duplex = if ($Dubbelzijdig) { 'TwoSidedLongEdge' } else { 'OneSided' }
+$tekst  = "$(if ($kleur) { 'kleur' } else { 'zwart-wit' }), $(if ($Dubbelzijdig) { 'dubbelzijdig' } else { 'enkelzijdig' })"
+try { Set-PrintConfiguration -PrinterName $Naam -Color $kleur -DuplexingMode $duplex -ErrorAction Stop
+      Schrijf "Standaard afdrukinstelling: $tekst." 'Green' }
+catch { Schrijf "Afdrukinstelling ($tekst) niet gezet: $($_.Exception.Message)" 'Yellow' }
 
 if ($Standaard) {
     $ik = [Security.Principal.WindowsIdentity]::GetCurrent().Name
