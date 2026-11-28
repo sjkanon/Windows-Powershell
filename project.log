@@ -2,6 +2,16 @@ Windows-Powershell — projectlog
 =================================
 Nieuwste bovenaan. Per wijziging: datum, onderwerp, wat/waarom, bestanden, commit.
 
+2026-11-28 — Printer-Installeren.ps1 (nieuw)
+  - Netwerkprinter installeren (TCP/IP RAW 9100) met driver. -Download haalt standaard de HP-modeldriver
+    "HP Color LaserJet Pro MFP M477 PCL-6" (V4) uit de Microsoft Update Catalog, of met -Driver UPD de HP
+    Universal Print Driver PCL 6 van ftp.hp.com; SHA-256 vastgezet, alleen het verwachte INF.
+  - Veiligheid (na twee security-reviews): werkmap in %TEMP% met willekeurige naam en alleen Admins/SYSTEM,
+    handtekening .cat moet geldig zijn en van HP of Microsoft, pnputil-exitcodes gecontroleerd, IPv4 zonder
+    voorloopnullen, bestaande printer alleen met -Force, standaardprinter alleen voor de ingelogde gebruiker.
+  - Getest: syntax, INF-herkenning en drivernamen met pwsh op beide echte driverpakketten. Nog niet op Windows.
+  - Bestanden: Scripts deploy/Printer-Installeren.ps1, project.log
+
 2026-10-18 — Foto-Samenvoegen.ps1: -Klaarzetten
   - Vergelijken met de doel (bijv. Camera), maar de nieuwe foto's verplaatsen naar een klaarzetmap (bijv. Restore\Move)
     in de mapstructuur van de doel; dubbele naar '<klaarzetmap> (dubbel)'. Daarna slepen of het script met
