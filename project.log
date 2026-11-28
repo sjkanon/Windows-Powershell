@@ -2,6 +2,15 @@ Windows-Powershell — projectlog
 =================================
 Nieuwste bovenaan. Per wijziging: datum, onderwerp, wat/waarom, bestanden, commit.
 
+2026-11-28 — Printer-Installeren.ps1 geschikt voor Intune (Win32-app) + Printer-Detectie.ps1
+  - Herstart zichzelf in 64-bit PowerShell (Intune start 32-bit), transcript naar de IME-logmap als SYSTEM,
+    exitcodes 0 / 3010 / 1 (trap), -Verwijderen voor de uninstall-opdracht, parameters gelogd (zonder SNMP).
+  - Printer-Detectie.ps1: detectiescript (naam/driver/IP bovenin invullen; kopie per klant, niet in de repo).
+  - Security-review verwerkt: ook gekrulde quotes escapen bij de herstart, geen exit 0 als het kind niet start,
+    alleen AMD64 voor de download, geen niet-ASCII in het script (PS 5.1 leest zonder BOM als ANSI).
+  - Getest met pwsh: syntax, doorgeven van parameters en exitcode, quoting. Nog niet op Windows/Intune.
+  - Bestanden: Scripts deploy/Printer-Installeren.ps1, Scripts deploy/Printer-Detectie.ps1, project.log
+
 2026-11-28 — Printer-Installeren.ps1: standaard kleur + enkelzijdig
   - Afdrukinstelling altijd gezet: kleur, enkelzijdig; -ZwartWit en -Dubbelzijdig om af te wijken (was -KleurDubbelzijdig).
   - Bestanden: Scripts deploy/Printer-Installeren.ps1, project.log

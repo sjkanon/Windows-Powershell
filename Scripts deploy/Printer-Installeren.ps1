@@ -18,8 +18,25 @@
       -Dubbelzijdig); optioneel standaardprinter en testpagina.
     Draaien als administrator. Een bestaande printer met dezelfde naam wordt alleen aangepast met -Force.
 
+    Intune (Win32-app, installatie als System):
+    - Herstart zichzelf in 64-bit PowerShell (Intune start 32-bit; pnputil bestaat alleen 64-bit).
+    - Als SYSTEM logt het naar %ProgramData%\Microsoft\IntuneManagementExtension\Logs\Printer-Installeren.log
+      (of naar -Log).
+    - Exitcodes: 0 = gelukt, 3010 = gelukt maar herstart nodig, 1 = mislukt.
+    - Installeren:   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Printer-Installeren.ps1 -IP <printer-ip> -Download -Force
+      Verwijderen:   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Printer-Installeren.ps1 -Verwijderen
+      Detectie:      Printer-Detectie.ps1 (naam/IP bovenin invullen).
+    - Een printer die als SYSTEM wordt toegevoegd, is er voor alle gebruikers van de pc. -Standaard werkt dan
+      niet (standaardprinter is per gebruiker).
+
 .PARAMETER IP
-    IPv4-adres van de printer.
+    IPv4-adres van de printer. Verplicht, behalve bij -Verwijderen.
+
+.PARAMETER Verwijderen
+    Printer -Naam verwijderen, en zijn poort als geen andere printer die gebruikt. De driver blijft staan.
+
+.PARAMETER Log
+    Logbestand (transcript). Als SYSTEM standaard in de logmap van de Intune Management Extension.
 
 .PARAMETER Naam
     Naam van de printer in Windows.
@@ -37,7 +54,7 @@
     Andere URL voor de driver (.zip of .cab). Altijd samen met -DownloadSha256.
 
 .PARAMETER DownloadSha256
-    Verwachte SHA-256 van de zip; klopt hij niet, dan wordt er niets geïnstalleerd.
+    Verwachte SHA-256 van de zip; klopt hij niet, dan wordt er niets geinstalleerd.
 
 .PARAMETER DriverPath
     Map met een uitgepakte driver (bijv. HP UPD PCL 6 x64).
@@ -72,7 +89,6 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)]
     # Gewoon IPv4 zonder voorloopnullen (.NET leest 10.0.0.010 als octaal = 10.0.0.8).
     [ValidatePattern('^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$')]
     [string]$IP,
@@ -99,12 +115,50 @@ param(
     [switch]$Dubbelzijdig,
     [switch]$Standaard,
     [switch]$Testpagina,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$Verwijderen,
+    [string]$Log
 )
 
 $ErrorActionPreference = 'Stop'
 
 function Schrijf([string]$Tekst, [string]$Kleur = 'Gray') { Write-Host $Tekst -ForegroundColor $Kleur }
+
+# --- 64-bit? Intune start installers als 32-bit proces; dan opnieuw starten in 64-bit PowerShell. ---
+if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+    $ps64 = Join-Path $env:SystemRoot 'Sysnative\WindowsPowerShell\v1.0\powershell.exe'
+    $q = { param($v) "'" + ("$v" -replace "['\u2018\u2019\u201A\u201B]", '$0$0') + "'" }   # ook gekrulde quotes
+    $doorgeven = foreach ($k in $PSBoundParameters.Keys) {
+        $v = $PSBoundParameters[$k]
+        if ($v -is [System.Management.Automation.SwitchParameter]) { if ($v.IsPresent) { "-$k" } }
+        elseif ($v -is [array]) { "-$k " + (($v | ForEach-Object { & $q $_ }) -join ',') }
+        else { "-$k " + (& $q $v) }
+    }
+    $cmd = "& $(& $q $PSCommandPath) $($doorgeven -join ' '); if (`$LASTEXITCODE -is [int]) { exit `$LASTEXITCODE } else { exit 1 }"
+    & $ps64 -NoProfile -ExecutionPolicy Bypass -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd)))
+    exit $LASTEXITCODE
+}
+
+# --- Logboek (als SYSTEM standaard in de Intune-logmap) ---
+if (-not $Log -and [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem) {
+    $Log = Join-Path $env:ProgramData 'Microsoft\IntuneManagementExtension\Logs\Printer-Installeren.log'
+}
+if ($Log) { try { Start-Transcript -LiteralPath $Log -Append | Out-Null } catch { $Log = $null } }
+Schrijf ("Parameters: " + (($PSBoundParameters.GetEnumerator() | Where-Object Key -ne 'SnmpCommunity' |
+    ForEach-Object { "-$($_.Key) $($_.Value -join ',')" }) -join ' '))
+
+# Elke onafgevangen fout: melden, log sluiten, exitcode 1 (Intune ziet dan 'mislukt').
+trap {
+    Schrijf "FOUT: $($_.Exception.Message)" 'Red'
+    if ($Log) { try { Stop-Transcript | Out-Null } catch { } }
+    exit 1
+}
+
+function Einde([int]$Code) {
+    if ($Log) { try { Stop-Transcript | Out-Null } catch { } }
+    exit $Code
+}
+$script:herstart = $false
 
 # Exacte naam opzoeken (Get-Printer -Name e.d. behandelen de naam als wildcard).
 function Zoek-Printer([string]$n) { Get-Printer | Where-Object Name -eq $n }
@@ -127,7 +181,7 @@ function Lees-InfNamen([string]$Pad) {
     }
 }
 
-# Map die alleen Administrators en SYSTEM mogen lezen/schrijven, in één keer met die rechten aangemaakt
+# Map die alleen Administrators en SYSTEM mogen lezen/schrijven, in een keer met die rechten aangemaakt
 # (nieuwe willekeurige naam, dus geen bestaande map of link van een gewone gebruiker).
 function Nieuwe-VeiligeMap([string]$Ouder) {
     $pad = Join-Path $Ouder ('Printer-Installeren-' + [guid]::NewGuid().ToString('N'))
@@ -161,7 +215,7 @@ function Installeer-Driverpakket([string]$Bron, [string]$AlleenInf) {
         $m = Select-String -LiteralPath $inf.FullName -Pattern '^\s*CatalogFile(\.NTAMD64)?\s*=\s*([^;\s]+)' | Select-Object -First 1
         $catNaam = if ($m) { $m.Matches[0].Groups[2].Value }
         $cat = if ($catNaam) { Join-Path $inf.DirectoryName $catNaam }
-        if (-not $cat -or -not (Test-Path -LiteralPath $cat)) { throw "Geen catalogusbestand bij $($inf.Name); niet geïnstalleerd." }
+        if (-not $cat -or -not (Test-Path -LiteralPath $cat)) { throw "Geen catalogusbestand bij $($inf.Name); niet geinstalleerd." }
         $sig = Get-AuthenticodeSignature -LiteralPath $cat
         $orgOk = $sig.SignerCertificate -and
             $sig.SignerCertificate.Subject -match '(^|, )O="?(HP Inc\.|Hewlett[- ]Packard Company|Microsoft Corporation)"?(,|$)'
@@ -171,6 +225,7 @@ function Installeer-Driverpakket([string]$Bron, [string]$AlleenInf) {
         Schrijf "Driver in driverstore: $($inf.Name) (ondertekend: $($sig.SignerCertificate.GetNameInfo('SimpleName', $false)))"
         $uit = Start-Native 'pnputil.exe' @('/add-driver', $inf.FullName)
         if ($LASTEXITCODE -notin 0, 259, 3010) { throw "pnputil faalde ($LASTEXITCODE) voor $($inf.Name):`n$($uit -join "`n")" }
+        if ($LASTEXITCODE -eq 3010) { $script:herstart = $true }
     }
     return $infs
 }
@@ -180,7 +235,26 @@ $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIden
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) { throw 'Start PowerShell als administrator en draai het script opnieuw.' }
 
-# --- Bestaande printer? (vóór er iets verandert) ---
+# --- Verwijderen (uninstall-opdracht in Intune) ---
+if ($Verwijderen) {
+    $p = Zoek-Printer $Naam
+    if (-not $p) {
+        Schrijf "Printer '$Naam' staat er niet (meer); niets te doen."
+        Einde 0
+    }
+    $poortWeg = $p.PortName
+    $p | Remove-Printer
+    Schrijf "Printer '$Naam' verwijderd." 'Green'
+    if ($poortWeg -like 'IP_*' -and -not (Get-Printer | Where-Object PortName -eq $poortWeg)) {
+        try { Remove-PrinterPort -Name $poortWeg -ErrorAction Stop; Schrijf "Poort $poortWeg verwijderd." 'Green' }
+        catch { Schrijf "Poort $poortWeg niet verwijderd (in gebruik door de spooler?): $($_.Exception.Message)" 'Yellow' }
+    }
+    Einde 0
+}
+
+if (-not $IP) { throw 'Geef -IP mee (IPv4-adres van de printer).' }
+
+# --- Bestaande printer? (voor er iets verandert) ---
 if ((Zoek-Printer $Naam) -and -not $Force) {
     throw "Er bestaat al een printer '$Naam'. Andere -Naam kiezen of -Force om hem om te zetten."
 }
@@ -219,7 +293,7 @@ if ($DriverPath) {
     Get-ChildItem -LiteralPath $DriverPath | Copy-Item -Destination $kopie -Recurse -Force
     $DriverPath = $kopie
 } elseif ($Download) {
-    if (-not [Environment]::Is64BitOperatingSystem) { throw 'De download is de x64-driver; deze Windows is 32-bit.' }
+    if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw "De download is de x64-driver; deze Windows is $env:PROCESSOR_ARCHITECTURE." }
     # Bekende downloads; -DownloadUrl + -DownloadSha256 gaan voor.
     $bekend = @{
         # HP Color LaserJet Pro MFP M477 PCL-6 (V4, 8.0.1326.3536), Microsoft Update Catalog, x64
@@ -248,7 +322,7 @@ if ($DriverPath) {
     try { Invoke-WebRequest -Uri $DownloadUrl -OutFile $zip -UseBasicParsing } finally { $ProgressPreference = $oud }
     $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
     if ($hash -ne $DownloadSha256) {
-        throw "SHA-256 van de download klopt niet ($hash). Niet geïnstalleerd. Nieuwe versie? Geef -DownloadUrl en -DownloadSha256 mee."
+        throw "SHA-256 van de download klopt niet ($hash). Niet geinstalleerd. Nieuwe versie? Geef -DownloadUrl en -DownloadSha256 mee."
     }
     Schrijf 'Download gecontroleerd (SHA-256 klopt).' 'Green'
 
@@ -341,3 +415,5 @@ if ($Testpagina) {
 }
 
 Schrijf "Klaar: '$Naam' via $IP met driver '$driver'." 'Cyan'
+if ($script:herstart) { Schrijf 'Windows wil een herstart om de driver af te ronden (exitcode 3010).' 'Yellow'; Einde 3010 }
+Einde 0
